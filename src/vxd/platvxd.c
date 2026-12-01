@@ -22,6 +22,7 @@ extern u32 __cdecl vmm_hook_v86_int(u32 n, void *f);
 extern u32 __cdecl vmm_profile_bool(const char *key, u32 def);
 extern const char * __cdecl vmm_profile_string(const char *section, const char *key, const char *def);
 extern u32 __cdecl vmm_init_state(void);
+extern u32 __cdecl vmm_client_flat(void);
 static int profile_ok(void);
 extern void __cdecl thk_timer(void);
 extern void __cdecl thk_event(void);
@@ -547,6 +548,29 @@ void __cdecl vxd_pmapi(u32 vm, struct crs *c)
         c->eax = 0;
         break;
 #endif
+#ifdef WIN_USB
+    case 5:
+    {
+        /* the same from any protected-mode memory (no DOS memory needed): ES:EDI = a
+           winapireq, its data 64 bytes after its start */
+        struct winapireq q, *r;
+        u32 lin = vmm_client_flat();
+        if (!started || lin == 0xFFFFFFFFUL) {
+            c->eax = 0xFFFF;
+            break;
+        }
+        r = (struct winapireq *)lin;
+        q = *r;
+        cur_high = lin + 63;                    /* plat_rm(1) is the data */
+        q.buf = 1;
+        vmm_begin_crit();
+        r->status = (u16)core_api(&q);
+        vmm_end_crit();
+        r->retlen = q.retlen;
+        c->eax = r->status;
+        break;
+    }
+#endif
     case 3:
     {
         /* API request of a protected-mode client (WINSOUND.DRV, WINMIX): CX:DX = real-mode
@@ -651,6 +675,9 @@ static struct biosunit {
     u8 bpb[I13_MAXBPB][25];
 } bunit[8];
 static int bios_scanned, i13_hooked;
+static int standalone;
+static u8 *cdsarr;             /* MS-DOS's current directory structures (Windows 3.x) */
+static u8 i13was[8];            /* this BIOS drive was one of our disks (USB, Windows 3.x): never the BIOS's again */
 
 static struct blkdev *i13_map(int k)
 {
@@ -683,6 +710,7 @@ static struct blkdev *i13_map(int k)
         return NULL;
     }
     i13disk[k] = hit;
+    i13was[k] = 1;
     kprintf("vxd: BIOS drive %02x is %s: its transfers are done by " I13NAME "\n", 0x80 + k, hit->model);
     return hit;
 }
@@ -695,7 +723,7 @@ static void bios_scan(void)
     struct crs *c = (struct crs *)*(u32 *)(vm + 8);
     int n = *v86p(vm, 0x40, 0x75), k, guard;
     u16 seg, off;
-    if (bios_scanned || vmm_version() < 0x400) return;
+    if (bios_scanned || (vmm_version() < 0x400 && !standalone)) return;
     bios_scanned = 1;
     if (n > 8) n = 8;
     vmm_save_client(sv, c);
@@ -756,6 +784,20 @@ static void bios_scan(void)
         off = *(u16 *)bds;
         seg = *(u16 *)(bds + 2);
     }
+    cdsarr = NULL;
+    if (standalone) {
+        u8 *lol;
+        u32 fp;
+        c->eax = 0x5200;
+        vmm_exec_int(0x21, c);
+        lol = v86p(vm, c->es, c->ebx & 0xFFFF);
+        fp = *(u32 *)(lol + 0x16);
+        cdsarr = v86p(vm, (u16)(fp >> 16), fp & 0xFFFF);
+        /* letters taken away when Windows ended before: the disk gets a slot now */
+        for (k = 1; k < 8; k++)
+            for (guard = 3; guard < 26; guard++)
+                if ((bunit[k].letters & (1UL << guard)) && !*(u16 *)(cdsarr + guard * 0x58 + 0x43)) bunit[k].letters &= ~(1UL << guard);
+    }
     vmm_end_nest(c);
     vmm_restore_client(sv, c);
     for (k = 0; k < n; k++)
@@ -789,6 +831,43 @@ static void i13_pnp_hook(void)
         kprintf("vxd: INT 13h hook refused, the BIOS keeps its drives\n");
 }
 
+#ifdef WIN_USB
+/* Windows 3.x without WINUSB.SYS: a stick that was in at the start is a BIOS drive with a DOS
+   letter; its INT 13h transfers are done here, and it gets no slot */
+static int i13_letters(struct blkdev *d)
+{
+    int u = vxd_bios_unit(d);
+    return u && vxd_bios_letters(u);
+}
+
+static void i13_gone(struct blkdev *d)
+{
+    int k;
+    for (k = 0; k < 8; k++) if (i13disk[k] == d) {
+        i13disk[k] = NULL;
+        bunit[k].tried = 0;
+    }
+}
+
+/* Windows ends: many BIOSes cannot use a controller again that a driver has taken, and MS-DOS
+   would hang on the sticks' letters; they go (until the computer is restarted) */
+static void i13_letters_off(void)
+{
+    int k, l;
+    for (k = 1; k < 8; k++)
+        for (l = 3; cdsarr && i13was[k] && l < 26; l++)
+            if (bunit[k].letters & (1UL << l)) *(u16 *)(cdsarr + l * 0x58 + 0x43) = 0;
+}
+
+/* a DOS letter on a BIOS drive that another 32-bit disk driver does not have? */
+static int i13_unknown(void)
+{
+    int k;
+    for (k = 1; k < cb->nbios; k++) if (bunit[k].nbpb) return 1;
+    return 0;
+}
+#endif
+
 static void i13_ret(struct crs *c, u8 st)
 {
     c->eax = (c->eax & 0xFFFF00FFUL) | ((u32)st << 8);
@@ -814,6 +893,15 @@ u32 __cdecl vxd_int13(u32 vm, struct crs *c)
     if (drv < 0x80 || drv >= 0x88) return 1;
     d = i13disk[drv - 0x80];
     if (!d && bios_scanned) d = i13_map(drv - 0x80);
+    if ((!d || !d->present) && standalone && i13was[drv - 0x80]) {
+        /* the stick was pulled out: the BIOS cannot reach its controller any more */
+        if ((ah >= 0x02 && ah <= 0x04) || (ah >= 0x42 && ah <= 0x44)) {
+            *v86p(vm, 0x40, 0x74) = 0x80;
+            i13_ret(c, 0x80);
+            return 0;
+        }
+        return 1;
+    }
     if (!d || !d->present) return 1;
     if (!i13calls++) kprintf("vxd: first INT 13h call for BIOS drive %02x served by " I13NAME "\n", drv);
     switch (ah) {
@@ -1252,7 +1340,6 @@ static const struct optname optnames[] = {
     { NULL, 0, 0 }
 };
 
-static int standalone;
 
 static void parse_options(const char *s)
 {
@@ -1500,6 +1587,14 @@ static int standalone_cb(void)
     return vxd_standalone_cb(NULL);
 }
 
+#ifdef WIN_USB
+extern int (*blk_bios_letters)(struct blkdev *d);
+extern void (*blk_gone)(struct blkdev *d);
+void usb_settle(u32 max_ms);
+void ub_slots(void);
+void ub_init(void);
+#endif
+
 static void core_start(u32 vm, struct crs *c, int pnp)
 {
     struct core_params p;
@@ -1559,8 +1654,22 @@ static void core_start(u32 vm, struct crs *c, int pnp)
     /* the BIOS drives, while the BIOS still runs its controllers */
     if (pnp) bios_scan();
 #endif
+#ifdef WIN_USB
+    if (standalone && !pnp) ub_slots();         /* Windows 3.x without WINUSB.SYS: usbbd.c */
+    if (standalone && !pnp && vmm_version() < 0x400) {
+        bios_scan();                            /* the BIOS drives, while the BIOS still runs its controllers */
+        blk_bios_letters = i13_letters;
+        blk_gone = i13_gone;
+    }
+#endif
     core_init(&p);
     core_up = 1;
+#ifdef WIN_USB
+    if (standalone && !pnp && vmm_version() < 0x400) {
+        i13_pnp_hook();
+        if (i13_unknown()) usb_settle(4000);    /* a BIOS drive may be a stick: found before anyone uses it */
+    }
+#endif
 #if defined(WIN_DISK) || defined(WIN_USB)
     if (pnp) i13_pnp_hook();
 #endif
@@ -1602,6 +1711,9 @@ static int device_init(u32 vm, struct crs *c)
     if (!core_up) return 0;
     if (!tsc_per_us || !cb->tsc_khz) calibrate_tsc();
     started = 1;
+#ifdef WIN_USB
+    if (standalone) ub_init();
+#endif
     if (!standalone) {
         cb->vxd_entry = vmm_alloc_v86_cb((void *)thk_v86api, 0);
         if (cb->vxd_entry) cb->flags |= CBF_VXD;
@@ -1894,6 +2006,7 @@ u32 __cdecl vxd_control(u32 msg, u32 vm, u32 edx, u32 esi, u32 edi)
     case 0x05:                  /* System_Exit */
 #ifdef WIN_USB
         ps2_stop();
+        if (standalone && vmm_version() < 0x400) i13_letters_off();
 #endif
         /* loaded at the start: the I/O Supervisor writes the disk caches back after our
            System_Exit (and real-mode drives go through our INT 13h transfers until then):

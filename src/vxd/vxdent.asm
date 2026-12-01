@@ -354,6 +354,53 @@ _thk_bdsync:
         stc
         ret
 
+%endif
+
+%ifdef PKG_USB
+; BlockDev command entry of the USB slots (usbbd.c): EDI -> BDD, ESI -> command block
+extern _vxd_ubcmd
+global _thk_ubcmd
+_thk_ubcmd:
+        pushfd
+        pushad
+        cld
+        sti
+        push esi
+        push edi
+        call _vxd_ubcmd
+        add esp, 8
+        popad
+        popfd
+        ret
+
+global _thk_ubsync
+_thk_ubsync:
+        test ax, ax
+        jnz .bad
+        mov ax, 0100h
+        clc
+        ret
+.bad:   mov ax, 1
+        stc
+        ret
+%endif
+
+%ifndef PKG_AUDIO
+%ifdef PKG_USB
+; u32 vmm_client_flat(void): the linear address of the client's ES:EDI
+global _vmm_client_flat
+_vmm_client_flat:
+        push ebx
+        push ebp
+        VMMCALL SVC_Get_Cur_VM_Handle
+        mov ebp, [ebx+8]        ; CB_Client_Pointer
+        mov ax, 3800h
+        VMMCALL SVC_Map_Flat
+        pop ebp
+        pop ebx
+        ret
+%endif
+
 ; u32 blockdev_register(void *bdd) -> 0 ok
 global _blockdev_register
 _blockdev_register:

@@ -154,9 +154,12 @@ static u8 *ubpbx(struct winunit *u)
 }
 
 /* FAT32 drives: MS-DOS 7.10 and later (FreeDOS with FAT32 reports 7.10 too) */
+int (*blk_bios_letters)(struct blkdev *d);       /* Windows 3.x standalone: it is a BIOS drive with DOS letters */
+void (*blk_gone)(struct blkdev *d);
+int blk_fat32_any;               /* the drive letters are a file system driver's (vxd/usbbd.c), not MS-DOS's */
 static int fat32_dos(void)
 {
-    return cb->dosver >= 0x070A && plat_mode == PM_DOS;
+    return blk_fat32_any || (cb->dosver >= 0x070A && plat_mode == PM_DOS);
 }
 
 static int fat32_bs(const u8 *bs)
@@ -507,6 +510,15 @@ static int add_unit(int type, struct blkdev *d, struct pent *p, int partno)
     return cb->nunits++;
 }
 
+/* empty slots without the DOS driver (vxd/usbbd.c); their number */
+int blk_make_slots(int n)
+{
+    int i;
+    for (i = 0; i < n; i++) if (add_unit(UT_SLOT, NULL, NULL, 0) < 0) break;
+    cb->nslots = (u8)i;
+    return i;
+}
+
 /* DOS core init: create fixed units for every disk known now, then empty slots */
 void blk_scan_fixed(void)
 {
@@ -615,6 +627,10 @@ static int slot_attach(struct blkdev *d)
     int n, j, i, used = 0;
     if (!cb->nunits || !blk_dosunits) return 0;     /* no DOS drive letters (Plug and Play: IOS owns the disks) */
     match_bios(d);
+    if (blk_bios_letters && blk_bios_letters(d)) {
+        kprintf("disk%d: has its DOS drive letters through the BIOS\n", disk_index(d));
+        return 0;
+    }
     n = scan_parts(d, pe, 16, 1);
     if (n <= 0) {
         kprintf("disk%d: no volume DOS can use\n", disk_index(d));
@@ -692,6 +708,7 @@ void blk_unregister(struct blkdev *d)
 {
     int i = disk_index(d), k;
     if (i < 0) return;
+    if (blk_gone) blk_gone(d);
     for (k = 0; k < cb->nunits; k++) {
         struct winunit *u = &cb->units[k];
         if (u->disk == i) {

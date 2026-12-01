@@ -153,7 +153,7 @@ if [ $HAVE_AUDIO = 1 ]; then
 fi
 mkdir -p $OBJ/win $OBJ/tools
 if [ $HAVE_USB = 1 ]; then
-build_pkg usb "$COMMON $USBSRC" WINUSB.SYS WINUCORE.BIN WINUSB.386 "-DWIN_USB" "-DPKG_USB" "pnp pnpusb pnpblk ps2 dsvxd"
+build_pkg usb "$COMMON $USBSRC" WINUSB.SYS WINUCORE.BIN WINUSB.386 "-DWIN_USB" "-DPKG_USB" "pnp pnpusb usbbd pnpblk ps2 dsvxd"
 U=$(dest usb)
 
 # WINUSB.PDR: Windows 95/98/ME I/O Supervisor port driver (disks of WINUSB.VXD)

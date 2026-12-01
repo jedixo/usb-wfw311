@@ -251,6 +251,7 @@ static void ohci_poll(struct usb_hc *hc)
     struct opipe *op;
     struct usb_xfer *done = NULL, *x;
     u32 st = RD(o, HCINTSTS);
+    if (st & 0x10) kprintf("ohci: unrecoverable error, control %08lx, status %08lx, done head %08lx\n", RD(o, 0x04), RD(o, 0x08), RD(o, 0x30));
     if (st & 0x7F) WR(o, HCINTSTS, st & 0x7F);
     for (op = o->pipes; op; op = op->next)
         if (op->active) check_xfer(o, op, &done);
