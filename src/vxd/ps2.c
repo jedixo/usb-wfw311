@@ -78,7 +78,7 @@ static int ps2_program(void)
 {
     int id;
     if (aux_cmd(0xF5) && aux_cmd(0xF5)) return -1;      /* streaming off */
-    if (aux_cmd(0xF6)) return -1;                       /* defaults */
+    aux_cmd(0xF6);                                      /* defaults; PCem's mouse has no F6h and does not answer: all that matters is set below */
     if (!(cb && (cb->opts2 & OPT2_NOTP)) && ps2tp_probe(&kbc_io, vxd_ps2_mouse)) {
         u8 sa;
         int k = ps2tp_kind(&sa);

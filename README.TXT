@@ -16,6 +16,10 @@ it needs no real-mode part: WINUSB.SYS is not loaded; SYSTEM.INI has device=usb.
                        3.1x: BIOS drives read first (bios_scan); a stick that was in at the
                        start keeps its DOS letter, its INT 13h transfers are done here; the
                        letter goes when Windows ends. PM API 5: requests from any memory
+                       vxd_control() looks at the message before it reads cb (the BSS still has
+                       the previous session's data then: page fault at the second start)
+  vxd\ps2.c            a mouse that does not answer F6h (set defaults) is used: PCem's
+                       IntelliMouse has no F6h and was left dead
   core\ohci.c          logs an unrecoverable error
 
 Options: SYSTEM.INI [WINUSB] Options=/R:n (drive slots, default 2, at most 4); [FAT32] USB=0
